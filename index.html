@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Diagnóstico de Rolamentos · FFT &amp; Envelope · CodeTrius</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Bancada de Diagnóstico de Rolamentos · BPFO / BPFI &amp; Envelope (Hilbert)</h1>
+    <div class="nav">
+      <a href="https://codetrius.github.io/PortfolioPage/projeto.html?area=engenharia">Portfólio</a>
+      <a href="https://github.com/CodeTrius/engenharia-diagnostico-rolamentos" target="_blank" rel="noopener">Repositório ↗</a>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <aside class="panel">
+      <h2>Rolamento &amp; Condição</h2>
+
+      <div class="field">
+        <label>Preset de rolamento</label>
+        <select id="preset">
+          <option value="SKF 6205-2RS">SKF 6205-2RS (Padrão CWRU)</option>
+          <option value="SKF 6203">SKF 6203</option>
+          <option value="SKF 6308">SKF 6308</option>
+          <option value="custom">Personalizado</option>
+        </select>
+      </div>
+
+      <div class="field"><label>Nº de esferas (Nb)</label><input id="nb" type="number" min="4" max="30" value="9"></div>
+      <div class="field"><label>Diâmetro da esfera Bd (mm)</label><input id="bd" type="number" min="2" max="40" step="0.01" value="7.94"></div>
+      <div class="field"><label>Diâmetro primitivo Pd (mm)</label><input id="pd" type="number" min="10" max="200" step="0.01" value="39.04"></div>
+      <div class="field"><label><span>Rotação do eixo</span><strong id="v-rpm">1797 RPM</strong></label><input id="rpm" type="range" min="300" max="3600" step="10" value="1797"></div>
+
+      <div class="field">
+        <label>Cenário simulado</label>
+        <select id="fault">
+          <option value="bpfo">Falha na Pista Externa (BPFO)</option>
+          <option value="bpfi">Falha na Pista Interna (BPFI)</option>
+          <option value="bsf">Falha nas Esferas (BSF)</option>
+          <option value="ftf">Falha na Gaiola (FTF)</option>
+          <option value="healthy">Rolamento Saudável</option>
+        </select>
+      </div>
+
+      <div class="field"><label><span>Relação Sinal-Ruído (SNR)</span><strong id="v-snr">8 dB</strong></label><input id="snr" type="range" min="-2" max="20" step="1" value="8"></div>
+      <div class="field"><label><span>Banda inferior passa-banda</span><strong id="v-f1">1800 Hz</strong></label><input id="f1" type="range" min="400" max="4000" step="100" value="1800"></div>
+      <div class="field"><label><span>Banda superior passa-banda</span><strong id="v-f2">5000 Hz</strong></label><input id="f2" type="range" min="2000" max="5800" step="100" value="5000"></div>
+
+      <div class="field">
+        <label>Ou carregue um CSV de vibração (1ª coluna numérica)</label>
+        <label class="btn" for="csv-file">Carregar CSV</label>
+        <input id="csv-file" type="file" accept=".csv,.txt" hidden>
+      </div>
+      <button id="btn-sim" class="btn" type="button" style="margin-top:8px;">Voltar para sinal simulado</button>
+    </aside>
+
+    <div>
+      <div id="diag-banner" class="diag-banner ok"></div>
+      <section id="kpis" class="kpis"></section>
+
+      <section class="panel">
+        <h2>Sinal no tempo + Envelope de Hilbert (primeiros 50 ms)</h2>
+        <div class="chart-box"><canvas id="time-chart"></canvas></div>
+      </section>
+
+      <section class="panel">
+        <h2>Espectro FFT Bruto (Hz)</h2>
+        <div class="chart-box"><canvas id="raw-chart"></canvas></div>
+      </section>
+
+      <section class="panel">
+        <h2>Espectro de Envelope (demodulado) — Picos BPFO / BPFI / BSF / FTF</h2>
+        <div class="chart-box"><canvas id="env-chart"></canvas></div>
+      </section>
+    </div>
+  </main>
+
+  <script type="module">
+    import {
+      analyzeBearingSignal,
+      BEARING_PRESETS,
+      computeBearingFrequencies,
+      generateBearingSignal
+    } from "./diagnostico.js";
+
+    let customSamples = null;
+
+    const baseOpts = {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      plugins: { legend: { labels: { color: "#e6edf3" } } },
+      scales: {
+        x: { ticks: { color: "#8b949e", maxTicksLimit: 12 }, grid: { color: "rgba(48,54,61,0.35)" } },
+        y: { ticks: { color: "#8b949e" }, grid: { color: "rgba(48,54,61,0.35)" } }
+      }
+    };
+
+    const timeChart = new Chart(document.getElementById("time-chart"), {
+      type: "line",
+      data: {
+        labels: [],
+        datasets: [
+          { label: "Vibração (g)", data: [], borderColor: "#38bdf8", borderWidth: 1.2, pointRadius: 0 },
+          { label: "Envelope", data: [], borderColor: "#00ff99", borderWidth: 2, pointRadius: 0 }
+        ]
+      },
+      options: baseOpts
+    });
+
+    const rawChart = new Chart(document.getElementById("raw-chart"), {
+      type: "line",
+      data: {
+        labels: [],
+        datasets: [{ label: "FFT Bruta", data: [], borderColor: "#fbbf24", borderWidth: 1.4, pointRadius: 0 }]
+      },
+      options: baseOpts
+    });
+
+    const envChart = new Chart(document.getElementById("env-chart"), {
+      type: "bar",
+      data: {
+        labels: [],
+        datasets: [{ label: "Amplitude Envelope", data: [], backgroundColor: "rgba(0,255,153,0.65)" }]
+      },
+      options: baseOpts
+    });
+
+    function val(id) { return parseFloat(document.getElementById(id).value); }
+
+    function render() {
+      const rpm = val("rpm");
+      const snrDb = val("snr");
+      let f1 = val("f1");
+      let f2 = val("f2");
+      if (f2 <= f1 + 400) f2 = f1 + 400;
+
+      document.getElementById("v-rpm").textContent = `${rpm} RPM`;
+      document.getElementById("v-snr").textContent = `${snrDb} dB`;
+      document.getElementById("v-f1").textContent = `${f1} Hz`;
+      document.getElementById("v-f2").textContent = `${f2} Hz`;
+
+      const bearing = { nb: val("nb"), bd: val("bd"), pd: val("pd"), phiDeg: 0 };
+      const freqs = computeBearingFrequencies({ rpm, ...bearing });
+
+      let samples;
+      let fs = 12000;
+      if (customSamples) {
+        samples = customSamples;
+      } else {
+        const gen = generateBearingSignal({
+          bearing,
+          rpm,
+          faultType: document.getElementById("fault").value,
+          snrDb
+        });
+        samples = gen.signal;
+        fs = gen.fs;
+      }
+
+      const res = analyzeBearingSignal(samples, { fs, bandLowHz: f1, bandHighHz: f2, freqs });
+      const banner = document.getElementById("diag-banner");
+      const isFault = res.diagnosis.fault !== "healthy";
+      banner.className = `diag-banner ${isFault ? "fault" : "ok"}`;
+      banner.textContent = isFault
+        ? `Diagnóstico automático: ${res.diagnosis.label} (razão harmônica ${res.diagnosis.confidenceRatio}× piso)`
+        : `Diagnóstico automático: ${res.diagnosis.label}`;
+
+      document.getElementById("kpis").innerHTML = `
+        <div class="kpi"><span>Eixo fr</span><strong>${freqs.fr.toFixed(2)} Hz</strong></div>
+        <div class="kpi"><span>BPFO (Externa)</span><strong>${freqs.bpfo.toFixed(2)} Hz</strong></div>
+        <div class="kpi"><span>BPFI (Interna)</span><strong>${freqs.bpfi.toFixed(2)} Hz</strong></div>
+        <div class="kpi"><span>BSF / FTF</span><strong>${freqs.bsf.toFixed(1)} / ${freqs.ftf.toFixed(1)} Hz</strong></div>
+        <div class="kpi"><span>RMS / Curtose</span><strong>${res.metrics.rms} / ${res.metrics.kurtosis}</strong></div>
+        <div class="kpi"><span>Fator de Crista</span><strong>${res.metrics.crestFactor}</strong></div>
+      `;
+
+      timeChart.data.labels = res.timeSeries.map((p) => `${p.tMs}ms`);
+      timeChart.data.datasets[0].data = res.timeSeries.map((p) => p.x);
+      timeChart.data.datasets[1].data = res.timeSeries.map((p) => p.env);
+      timeChart.update();
+
+      // Downsample raw FFT slightly for smooth canvas rendering
+      const step = Math.max(1, Math.floor(res.rawSpectrum.freqs.length / 400));
+      const rF = [];
+      const rA = [];
+      for (let i = 0; i < res.rawSpectrum.freqs.length; i += step) {
+        rF.push(res.rawSpectrum.freqs[i]);
+        rA.push(res.rawSpectrum.amps[i]);
+      }
+      rawChart.data.labels = rF;
+      rawChart.data.datasets[0].data = rA;
+      rawChart.update();
+
+      envChart.data.labels = res.envelopeSpectrum.freqs;
+      envChart.data.datasets[0].data = res.envelopeSpectrum.amps;
+      envChart.update();
+    }
+
+    document.getElementById("preset").addEventListener("change", (e) => {
+      const p = BEARING_PRESETS[e.target.value];
+      if (!p) return;
+      document.getElementById("nb").value = p.nb;
+      document.getElementById("bd").value = p.bd;
+      document.getElementById("pd").value = p.pd;
+      render();
+    });
+
+    ["nb", "bd", "pd", "rpm", "fault", "snr", "f1", "f2"].forEach((id) => {
+      document.getElementById(id).addEventListener("input", render);
+      document.getElementById(id).addEventListener("change", render);
+    });
+
+    document.getElementById("csv-file").addEventListener("change", async (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      const txt = await f.text();
+      const nums = [];
+      for (const line of txt.trim().split(/\r?\n/)) {
+        const cols = line.split(/[,;\t]/);
+        for (const c of cols) {
+          const v = Number(c.trim());
+          if (Number.isFinite(v)) { nums.push(v); break; }
+        }
+      }
+      if (nums.length >= 256) {
+        customSamples = nums;
+        render();
+      }
+    });
+
+    document.getElementById("btn-sim").addEventListener("click", () => {
+      customSamples = null;
+      render();
+    });
+
+    render();
+  </script>
+</body>
+</html>
+'''
