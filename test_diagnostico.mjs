@@ -29,3 +29,13 @@ test("Envelope spectrum detects BPFO and BPFI faults accurately", () => {
   const aHealthy = analyzeBearingSignal(sHealthy.signal, { fs: sHealthy.fs, freqs: sHealthy.freqs });
   assert.equal(aHealthy.diagnosis.fault, "healthy", `Expected healthy, got ${JSON.stringify(aHealthy.diagnosis)}`);
 });
+
+test("FFT radix-2 rejects invalid lengths and mismatched components", async () => {
+  const {fftRadix2} = await import("./diagnostico.js");
+  assert.throws(()=>fftRadix2([1,2,3]), RangeError);
+  assert.throws(()=>fftRadix2([]), RangeError);
+  assert.throws(()=>fftRadix2([1,2],[0]), RangeError);
+  const {re,im}=fftRadix2([1,0,0,0]);
+  assert.deepEqual(Array.from(re),[1,1,1,1]);
+  assert.deepEqual(Array.from(im),[0,0,0,0]);
+});
