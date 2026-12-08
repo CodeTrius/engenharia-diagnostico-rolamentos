@@ -80,6 +80,12 @@ export function generateBearingSignal({
 
 export function fftRadix2(reInput, imInput = null, inverse = false) {
   const n = reInput.length;
+  if (!Number.isSafeInteger(n) || n < 1 || n >= 2 ** 30 || (n & (n - 1)) !== 0) {
+    throw new RangeError("FFT radix-2 requer comprimento positivo que seja potência de dois.");
+  }
+  if (imInput !== null && imInput.length !== n) {
+    throw new RangeError("Componentes real e imaginária devem ter o mesmo comprimento.");
+  }
   const re = Float64Array.from(reInput);
   const im = imInput ? Float64Array.from(imInput) : new Float64Array(n);
 
